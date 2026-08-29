@@ -11,6 +11,7 @@ import { useRooms, useRoomState } from '../hooks';
 import { formatMs } from '../format';
 import { useShell } from '../shellContext';
 import { positionOf } from './PlayerBar';
+import { RoomVolumeControl } from './RoomVolumeControl';
 
 export function RoomPickerContent({ onClose }: { onClose: () => void }): JSX.Element {
   const { t } = useTranslation();
@@ -180,6 +181,7 @@ export function RoomPickerContent({ onClose }: { onClose: () => void }): JSX.Ele
               {formatMs(current.duration_ms)}
             </span>
           </div>
+          {currentId !== null && <RoomVolumeControl roomId={currentId} />}
         </div>
       )}
       {currentId && (
