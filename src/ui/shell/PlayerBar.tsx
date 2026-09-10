@@ -412,7 +412,7 @@ export function PlayerBar(): JSX.Element {
         >
           <ListMusic className="h-4 w-4" />
         </button>
-        <VolumeControl className="max-lg:hidden" />
+        <VolumeControl />
         <RoomSwitcher />
       </div>
 

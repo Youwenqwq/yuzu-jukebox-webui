@@ -32,7 +32,10 @@
   --chrome-b: 4.5rem; /* 桌面播放栏 72px（h-18，实测） */
 }
 
-@media (width < 48rem) {
+/* 移动 chrome 变量：谓词 = App.tsx ResponsiveShell 壳判定的反面（非桌面壳），
+   二者必须保持一致——桌面壳在精细指针下可窄至 480px，此窗口内
+   Toast/QueueDrawer 仍须按桌面 chrome 高度（56/72px）定位。 */
+@media (width < 30rem), ((width < 48rem) and (not (any-pointer: fine))) {
   :root {
     --header-h: calc(3rem + env(safe-area-inset-top)); /* 移动浮层顶栏 48px + 刘海 */
     --chrome-b: calc(7.5rem + env(safe-area-inset-bottom)); /* 悬浮播放条 56 + 间距 8 + TabBar 55.8 实测 */

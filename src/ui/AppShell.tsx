@@ -8,17 +8,18 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { NavLink, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { DropdownMenu } from 'radix-ui';
-import { Check, ChevronDown, ChevronLeft, Home, Search as SearchIcon, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, Home, Library, Search as SearchIcon, X } from 'lucide-react';
 import { api } from '../app/session';
-import { useConnStatus, useIdentity } from './hooks';
+import { useConnStatus, useIdentity, useMediaQuery } from './hooks';
 import { AccountMenu } from './AccountMenu';
 import { BatteryOptBanner } from './BatteryOptBanner';
 import ThemeControls from './ThemeControls';
-import { LibraryRail } from './shell/LibraryRail';
+import { LibraryDrawer, LibraryRail } from './shell/LibraryRail';
 import { NowPlayingPanel } from './shell/NowPlayingPanel';
 import { PlayerBar } from './shell/PlayerBar';
-import { QueuePanelContent } from './shell/QueueDrawer';
+import { QueueDrawer, QueuePanelContent } from './shell/QueueDrawer';
 import { RoomPickerContent } from './shell/RoomPickerContent';
+import { MobileRoomDialog } from './MobileRoomDialog';
 import { SEARCH_PROVIDER_KEY, ShellContext } from './shellContext';
 import { useShellState } from './shell/state';
 
@@ -46,6 +47,10 @@ export default function AppShell() {
   const status = useConnStatus();
   const [railW, setRailW] = useState(() => readWidth(RAIL_W_KEY, 288, RAIL_MIN, RAIL_MAX));
   const [panelW, setPanelW] = useState(() => readWidth(PANEL_W_KEY, 360, PANEL_MIN, PANEL_MAX));
+  // 紧凑模式（<lg，曲库栏与右槽位被 max-lg:hidden 隐藏）：队列/房间改用
+  // 移动浮层容器——右槽位 aside 在紧凑宽度下不可见，状态切换必须有出口。
+  const compact = useMediaQuery('(width < 64rem)');
+  const [libraryOpen, setLibraryOpen] = useState(false);
   // 拖拽起点宽度：pointerdown 时捕获，拖动中按增量钳制
   const capturedRailW = useRef(288);
   const capturedPanelW = useRef(360);
@@ -59,7 +64,7 @@ export default function AppShell() {
           </div>
         )}
 
-        <TopBar />
+        <TopBar onOpenLibrary={() => setLibraryOpen(true)} />
 
         <div className="flex min-h-0 flex-1">
           <div className="h-full flex-none max-lg:hidden" style={{ width: railW }}>
@@ -118,14 +123,24 @@ export default function AppShell() {
         </div>
 
         <PlayerBar />
+
+        {compact && <QueueDrawer desktop />}
+        {compact && (
+          <MobileRoomDialog open={value.roomsOpen} onOpenChange={value.setRoomsOpen} />
+        )}
+        {compact && (
+          <LibraryDrawer open={libraryOpen} onClose={() => setLibraryOpen(false)} />
+        )}
       </div>
       <BatteryOptBanner />
     </ShellContext.Provider>
   );
 }
 
-/** 顶栏：provider 下拉 + 搜索框（意图入口）+ 管理/主题 + 账户菜单。窄屏时兼作导航条。 */
-function TopBar() {
+/** 顶栏：provider 下拉 + 搜索框（意图入口）+ 管理/主题 + 账户菜单。窄屏时兼作导航条。
+ *  <md（split 窗口）：搜索收起为图标钮，焦点展开、失焦且无文字时收起；
+ *  <lg：左右侧栏让位（w-72 → auto），曲库入口以抽屉触发钮出现。 */
+function TopBar({ onOpenLibrary }: { onOpenLibrary: () => void }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
@@ -135,6 +150,14 @@ function TopBar() {
   const [provider, setProvider] = useState(
     () => localStorage.getItem(SEARCH_PROVIDER_KEY) ?? 'ncm',
   );
+  // <md 搜索焦点展开：provider 下拉经 portal 渲染，但其事件沿 React 树冒泡到
+  // 表单 onBlur——菜单内 blur 必须豁免；菜单关闭后焦点还回输入框，作为
+  // 「失焦且无文字时收起」的判定锚点
+  const narrow = useMediaQuery('(width < 48rem)');
+  const [searchExpanded, setSearchExpanded] = useState(false);
+  const providerMenuOpen = useRef(false);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   // provider 列表就绪后校正记忆值：非法值回退 ncm → 首个可用
   useEffect(() => {
@@ -166,14 +189,23 @@ function TopBar() {
 
   return (
     <header className="flex flex-none items-center gap-4 py-2">
-      {/* 左：品牌文字占位（Spotify logo 位），与左曲库栏同宽对齐 */}
-      <NavLink to="/" className="flex w-72 flex-none items-center pl-2">
+      {/* 左：曲库抽屉触发（<lg，曲库栏隐藏时的入口）+ 品牌文字（<lg 让位不再对齐栏宽） */}
+      <button
+        type="button"
+        title={t('lib.title')}
+        data-library-toggle
+        onClick={onOpenLibrary}
+        className="grid h-10 w-10 flex-none place-items-center rounded-full bg-panel text-muted transition-colors hover:text-paper lg:hidden"
+      >
+        <Library className="h-5 w-5" />
+      </button>
+      <NavLink to="/" className="flex w-72 flex-none items-center pl-2 max-lg:w-auto">
         <span className="text-lg font-bold tracking-tight text-paper">
           Yuzu <span className="text-accent">Jukebox</span>
         </span>
       </NavLink>
 
-      {/* 中：主页钮 + 搜索胶囊（居中组） */}
+      {/* 中：主页钮 + 搜索胶囊（居中组）；<md 时胶囊收起为图标钮，点击展开 */}
       <div className="flex min-w-0 flex-1 items-center justify-center gap-3">
         <NavLink
           to="/"
@@ -182,14 +214,43 @@ function TopBar() {
         >
           <Home className="h-5 w-5" />
         </NavLink>
+        {narrow && !searchExpanded ? (
+          <button
+            type="button"
+            title={t('shell.navSearch')}
+            onClick={() => setSearchExpanded(true)}
+            className="grid h-10 w-10 flex-none place-items-center rounded-full bg-panel text-muted transition-colors hover:text-paper"
+          >
+            <SearchIcon className="h-5 w-5" />
+          </button>
+        ) : (
         <form
+          ref={formRef}
           className="flex h-10 w-full max-w-[480px] items-center rounded-full bg-panel transition-shadow focus-within:ring-2 focus-within:ring-paper hover:ring-1 hover:ring-hairline"
+          onBlur={(event) => {
+            const next = event.relatedTarget as Node | null;
+            if (next && event.currentTarget.contains(next)) return;
+            // portal 菜单内 blur 沿 React 树冒泡至此：与表单失焦无关，豁免
+            if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
+            // 延迟判定：provider 下拉打开时焦点先离表单后进菜单
+            setTimeout(() => {
+              if (providerMenuOpen.current) return;
+              if (formRef.current?.contains(document.activeElement)) return;
+              if (!keyword.trim()) setSearchExpanded(false);
+            }, 0);
+          }}
           onSubmit={(event) => {
             event.preventDefault();
             goSearch(keyword.trim(), provider);
           }}
         >
-          <DropdownMenu.Root>
+          <DropdownMenu.Root
+            onOpenChange={(open) => {
+              providerMenuOpen.current = open;
+              // 菜单关闭把焦点还回输入框：否则焦点落在 body，后续失焦判定失去锚点
+              if (!open) requestAnimationFrame(() => inputRef.current?.focus());
+            }}
+          >
             <DropdownMenu.Trigger asChild>
               <button
                 type="button"
@@ -222,16 +283,19 @@ function TopBar() {
           <span className="h-4 w-px flex-none bg-hairline" />
           <SearchIcon className="pointer-events-none ml-2.5 h-4 w-4 flex-none text-faint" />
           <input
+            ref={inputRef}
             value={keyword}
             onChange={(event) => setKeyword(event.target.value)}
             placeholder={t('search.placeholder')}
+            autoFocus={narrow}
             className="search-input w-full min-w-0 bg-transparent py-1.5 pr-3 pl-2 text-[13.5px] placeholder:text-faint focus:outline-none"
           />
         </form>
+        )}
       </div>
 
-      {/* 右：管理 / 主题 / 账户（Spotify 同款：账户只露头像） */}
-      <div className="flex w-72 flex-none items-center justify-end gap-3 pr-2">
+      {/* 右：管理 / 主题 / 账户（Spotify 同款：账户只露头像）；<lg 让位 */}
+      <div className="flex w-72 flex-none items-center justify-end gap-3 pr-2 max-lg:w-auto">
         <AdminEntry />
         <ThemeControls />
         <AccountMenu compact />

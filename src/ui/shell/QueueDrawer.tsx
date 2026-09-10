@@ -1,7 +1,8 @@
 /**
  * 队列面板：内容（QueuePanelContent）桌面右槽位与移动端抽屉共用；
- * QueueDrawer 是移动端容器——portal 到 body，避免祖先 transform 劫持 fixed 定位。
- * 桌面壳不渲染本抽屉（右槽位 = Spotify 的 Queue/Connect 共用面板位）。
+ * QueueDrawer 是浮层容器——portal 到 body，避免祖先 transform 劫持 fixed 定位。
+ * 移动壳满宽抽屉；桌面壳仅紧凑模式（<lg，右槽位隐藏）挂载 desktop 变体
+ * （右侧 380px 浮板），宽桌面右槽位 = Spotify 的 Queue/Connect 共用面板位。
  */
 import {
   useCallback,
@@ -104,8 +105,8 @@ export function QueuePanelContent({ onClose }: { onClose: () => void }): JSX.Ele
   );
 }
 
-/** 移动端队列抽屉：portal + ESC/点外收起。桌面壳不挂载本组件。 */
-export function QueueDrawer(): JSX.Element | null {
+/** 队列浮层：portal + ESC/点外收起。移动壳满宽；desktop 变体供桌面壳紧凑模式。 */
+export function QueueDrawer({ desktop = false }: { desktop?: boolean }): JSX.Element | null {
   const { queueOpen, setQueueOpen } = useShell();
   const panelRef = useRef<HTMLDivElement | null>(null);
 
@@ -133,12 +134,14 @@ export function QueueDrawer(): JSX.Element | null {
 
   return createPortal(
     // 纵向夹在顶栏与底部 chrome 之间：壳高变量定义在 tokens.css :root
-    //（本抽屉 portal 到 body，继承不到壳容器变量）。移动端满宽。
+    //（本抽屉 portal 到 body，继承不到壳容器变量）。移动端满宽，桌面变体右侧浮板。
     <div
       ref={panelRef}
-      className={`fixed inset-x-0 top-(--header-h) bottom-(--chrome-b) z-30 flex flex-col border-t border-hairline bg-panel transition-transform duration-200 ${
-        queueOpen ? 'translate-x-0' : 'translate-x-full'
-      }`}
+      className={`fixed top-(--header-h) bottom-(--chrome-b) z-30 flex flex-col bg-panel transition-transform duration-200 ${
+        desktop
+          ? 'right-2 w-[min(380px,calc(100vw-1rem))] rounded-lg border border-hairline [box-shadow:var(--toast-shadow)]'
+          : 'inset-x-0 border-t border-hairline'
+      } ${queueOpen ? 'translate-x-0' : 'translate-x-[110%]'}`}
       aria-hidden={!queueOpen}
     >
       <QueuePanelContent onClose={() => setQueueOpen(false)} />

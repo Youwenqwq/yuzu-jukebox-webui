@@ -21,6 +21,7 @@ export function VolumeControl(props: { className?: string }): JSX.Element {
       >
         {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
       </button>
+      {/* 滑杆仅 <md 隐藏（窄桌面窗口）；静音钮常显，音量不流失 */}
       <input
         type="range"
         min={0}
@@ -36,7 +37,7 @@ export function VolumeControl(props: { className?: string }): JSX.Element {
           }
         }}
         title={t('room.volume')}
-        className="w-20"
+        className="w-20 max-md:hidden"
       />
     </div>
   );

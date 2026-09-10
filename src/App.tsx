@@ -26,7 +26,10 @@ initTheme();
 
 /** 同 URL、视图层分离：断点互斥选择桌面壳 / 移动壳，内核单例在壳之上共享。 */
 function ResponsiveShell() {
-  const isDesktop = useMediaQuery('(min-width: 768px)');
+  // 桌面壳判定 = 宽度 ≥768（触屏设备现状不变）或「存在精细指针（鼠标/触控板）
+  // 且宽度 ≥480」：PC 分屏窗口宽度减半但指点设备仍是鼠标，不应落入移动壳。
+  // 该谓词与 tokens.css 的移动 chrome 变量媒体查询必须保持一致。
+  const isDesktop = useMediaQuery('(min-width: 768px), (any-pointer: fine) and (min-width: 480px)');
   return isDesktop ? <AppShell /> : <MobileShell />;
 }
 

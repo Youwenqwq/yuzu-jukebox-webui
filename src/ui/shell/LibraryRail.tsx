@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Download, Library, ListPlus, Pin, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { createPortal } from 'react-dom';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { DropdownMenu } from 'radix-ui';
 import type { PlaylistInfo } from '../../api/types';
@@ -139,5 +140,56 @@ export function LibraryRail() {
         </>
       )}
     </aside>
+  );
+}
+
+/**
+ * 曲库抽屉（桌面壳紧凑模式 <lg：曲库栏隐藏时的入口）：portal 到 body 左滑入，
+ * ESC/点外/导航后收起。宽桌面不挂载本组件（曲库栏是常驻真实布局列）。
+ */
+export function LibraryDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const location = useLocation();
+
+  // 抽屉内链接点击 → 路由变化即收起
+  useEffect(() => {
+    onClose();
+    // 仅在路径变化时收起；onClose 由父组件 useState setter 保证稳定
+  }, [location.pathname]);
+
+  // ESC 或点击面板外部自动收起
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    const onPointer = (e: PointerEvent) => {
+      const target = e.target as Node;
+      // 触发按钮的 pointerdown 先于 click 到达：若按空白逻辑先收起，
+      // 随后按钮 click 会立刻重新展开。触发按钮本身例外。
+      if (target instanceof Element && target.closest('[data-library-toggle]')) return;
+      if (!panelRef.current?.contains(target)) onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onPointer, true);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onPointer, true);
+    };
+  }, [open, onClose]);
+
+  return createPortal(
+    // 纵向夹在顶栏与底部 chrome 之间（壳高变量定义在 tokens.css :root，
+    // 本抽屉 portal 到 body，继承不到壳容器变量）
+    <div
+      ref={panelRef}
+      className={`fixed top-(--header-h) bottom-(--chrome-b) left-2 z-30 w-[min(320px,calc(100vw-1rem))] transition-transform duration-200 [box-shadow:var(--toast-shadow)] ${
+        open ? 'translate-x-0' : '-translate-x-[110%]'
+      }`}
+      aria-hidden={!open}
+    >
+      <LibraryRail />
+    </div>,
+    document.body,
   );
 }
