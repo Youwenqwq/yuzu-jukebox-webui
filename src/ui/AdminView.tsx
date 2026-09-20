@@ -2,14 +2,13 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import IntegrationAdmin from './admin/IntegrationAdmin';
 import MediaAdmin from './admin/MediaAdmin';
-import AccelerationAdmin from './admin/AccelerationAdmin';
 import PlayerAdmin from './admin/PlayerAdmin';
 import PlaylistAdmin from './admin/PlaylistAdmin';
 import RoomsAdmin from './admin/RoomsAdmin';
 import { useIdentity } from './hooks';
 import { TabPanel, Tabs } from './primitives';
 /**
- * 全局管理视图：房间 / 歌单 / 媒体 / 加速资源 / 外部集成 / 播放端。
+ * 全局管理视图：房间 / 歌单 / 媒体 / 外部集成 / 播放端。
  * 房间治理（建删/策略/授权/输出/历史）集中在此；播放器侧只保留听歌交互。
  */
 export default function AdminView() {
@@ -24,7 +23,6 @@ export default function AdminView() {
       ? [
           { value: 'playlists', label: t('admin.tabPlaylists') },
           { value: 'media', label: t('admin.tabMedia') },
-          { value: 'accelerations', label: t('admin.tabAccelerations') },
         ]
       : []),
     ...(canManageRooms
@@ -70,11 +68,6 @@ export default function AdminView() {
           {canManageMedia && (
             <TabPanel value="media">
               <MediaAdmin />
-            </TabPanel>
-          )}
-          {canManageMedia && (
-            <TabPanel value="accelerations">
-              <AccelerationAdmin />
             </TabPanel>
           )}
           {canManageRooms && (
