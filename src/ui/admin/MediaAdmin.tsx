@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toDataURL } from 'qrcode';
-import type { CacheOverview, LocalMediaInfo, ProviderInfo } from '../../api/types';
+import type {
+  CacheOverview,
+  LocalMediaInfo,
+  LyricsMappingInfo,
+  LyricsMappingMode,
+  LyricsMappingsResult,
+  ProviderInfo,
+} from '../../api/types';
 import { api } from '../../app/session';
 import { formatBytes, formatDateTime, formatMs } from '../format';
-import { ConfirmDialog, Dialog } from '../primitives';
+import { ConfirmDialog, Dialog, Select } from '../primitives';
 import { useToast } from '../toast';
 
 const inputClass =
@@ -471,6 +478,8 @@ export default function MediaAdmin() {
         )}
       </section>
 
+      <LyricsMappingsSection />
+
       <Dialog
         open={credentialProvider !== null}
         onOpenChange={(open) => {
@@ -766,5 +775,407 @@ function CacheHistory({ cache }: { cache: CacheOverview }) {
         </div>
       )}
     </div>
+  );
+}
+
+const LYRICS_PAGE_SIZE = 30;
+/** radix Select 不接受空串作为选项值，用哨兵值代表「全部」，调 API 前换回 ''。 */
+const ALL_LYRICS_MODES = 'all';
+
+const lyricsModeKeys: Record<LyricsMappingMode, string> = {
+  auto: 'admin.media.lyricsModeAuto',
+  manual: 'admin.media.lyricsModeManual',
+  custom: 'admin.media.lyricsModeCustom',
+  none: 'admin.media.lyricsModeNone',
+  miss: 'admin.media.lyricsModeMiss',
+};
+
+const lyricsModeBadgeClass: Record<LyricsMappingMode, string> = {
+  auto: 'border-[#71B99A]/45 bg-[#71B99A]/12 text-[#71B99A]',
+  manual: 'border-accent-line bg-accent-soft text-accent',
+  custom: 'border-[#8D84F6]/45 bg-[#8D84F6]/12 text-[#8D84F6]',
+  none: 'border-hairline bg-panel-2 text-muted',
+  miss: 'border-[#D7A94A]/45 bg-[#D7A94A]/12 text-[#D7A94A]',
+};
+
+/** 毫秒偏移 → "+1.5s" / "-0.5s" / "0s" */
+function formatOffsetMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms === 0) return '0s';
+  const seconds = ms / 1000;
+  const formatted = Number(seconds.toFixed(3)).toString();
+  return `${seconds > 0 ? '+' : ''}${formatted}s`;
+}
+
+function resolveMatchedProvider(row: LyricsMappingInfo): string {
+  if (row.matched_provider) return row.matched_provider;
+  if (!row.matched_track_ref) return '';
+  const idx = row.matched_track_ref.indexOf(':');
+  return idx > 0 ? row.matched_track_ref.slice(0, idx) : '';
+}
+
+function LyricsMappingsSection() {
+  const { t } = useTranslation();
+  const { show, showError } = useToast();
+  const [searchInput, setSearchInput] = useState('');
+  const [appliedQuery, setAppliedQuery] = useState('');
+  const [modeFilter, setModeFilter] = useState<LyricsMappingMode | ''>('');
+  const [offset, setOffset] = useState(0);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [result, setResult] = useState<LyricsMappingsResult | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<LyricsMappingInfo | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const deletingRef = useRef(false);
+  const requestGen = useRef(0);
+
+  useEffect(() => {
+    const generation = ++requestGen.current;
+    setBusy(true);
+    void (async () => {
+      try {
+        const data = await api.listLyricsMappings({
+          q: appliedQuery || undefined,
+          mode: modeFilter || undefined,
+          limit: LYRICS_PAGE_SIZE,
+          offset,
+        });
+        if (requestGen.current !== generation) return;
+        if (data.mappings.length === 0 && data.total > 0 && offset > 0) {
+          const effectiveLimit = data.limit > 0 ? data.limit : LYRICS_PAGE_SIZE;
+          const lastPageOffset = Math.floor((data.total - 1) / effectiveLimit) * effectiveLimit;
+          if (lastPageOffset !== offset) {
+            setOffset(lastPageOffset);
+            return;
+          }
+        }
+        setResult(data);
+      } catch (error: unknown) {
+        if (requestGen.current !== generation) return;
+        setResult((current) => current ?? { mappings: [], total: 0, limit: LYRICS_PAGE_SIZE, offset: 0 });
+        showError(error);
+      } finally {
+        if (requestGen.current === generation) {
+          setBusy(false);
+        }
+      }
+    })();
+    return () => {
+      requestGen.current += 1;
+    };
+  }, [appliedQuery, modeFilter, offset, reloadKey, showError]);
+
+  const handleSearchSubmit = () => {
+    const trimmed = searchInput.trim();
+    if (trimmed === appliedQuery && offset === 0) {
+      setReloadKey((key) => key + 1);
+    } else {
+      setAppliedQuery(trimmed);
+      setOffset(0);
+    }
+  };
+
+  const handleClearSearch = () => {
+    setSearchInput('');
+    if (appliedQuery !== '' || offset !== 0) {
+      setAppliedQuery('');
+      setOffset(0);
+    }
+  };
+
+  const handleModeChange = (value: string) => {
+    const nextMode: LyricsMappingMode | '' =
+      value === ALL_LYRICS_MODES ? '' : (value as LyricsMappingMode);
+    setModeFilter(nextMode);
+    setOffset(0);
+  };
+
+  const confirmDelete = async () => {
+    const target = deleteTarget;
+    if (!target || deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    try {
+      await api.deleteLyricsMapping(target.source_track_ref);
+      const displayTitle = target.source_title || target.source_track_ref;
+      show(t('admin.media.lyricsDeletedToast', { title: displayTitle }));
+      setDeleteTarget(null);
+      if (result && result.mappings.length <= 1 && offset > 0) {
+        const effectiveLimit = result.limit > 0 ? result.limit : LYRICS_PAGE_SIZE;
+        setOffset(Math.max(0, offset - effectiveLimit));
+      } else {
+        setReloadKey((key) => key + 1);
+      }
+    } catch (error: unknown) {
+      showError(error);
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
+    }
+  };
+
+  const modeOptions = [
+    { value: ALL_LYRICS_MODES, label: t('admin.media.lyricsFilterAll') },
+    { value: 'auto', label: t('admin.media.lyricsModeAuto') },
+    { value: 'manual', label: t('admin.media.lyricsModeManual') },
+    { value: 'custom', label: t('admin.media.lyricsModeCustom') },
+    { value: 'none', label: t('admin.media.lyricsModeNone') },
+    { value: 'miss', label: t('admin.media.lyricsModeMiss') },
+  ];
+
+  const hasFilters = appliedQuery !== '' || modeFilter !== '';
+  const effectiveLimit = result && result.limit > 0 ? result.limit : LYRICS_PAGE_SIZE;
+  const total = result?.total ?? 0;
+  const currentOffset = result?.offset ?? offset;
+  const totalPages = Math.max(1, Math.ceil(total / effectiveLimit));
+  const currentPage = Math.min(totalPages, Math.floor(currentOffset / effectiveLimit) + 1);
+  const hasPrev = currentOffset > 0;
+  const hasNext = result ? currentOffset + result.mappings.length < total : false;
+  const rangeFrom = total > 0 ? currentOffset + 1 : 0;
+  const rangeTo = result ? currentOffset + result.mappings.length : 0;
+  const deleteDisplayTitle = deleteTarget ? deleteTarget.source_title || deleteTarget.source_track_ref : '';
+
+  return (
+    <section>
+      <div className="mb-4 flex items-end justify-between gap-4">
+        <div>
+          <h2 className="font-display text-xl font-semibold">{t('admin.media.lyricsTitle')}</h2>
+          {result !== null && (
+            <p className="mt-1 font-mono text-xs text-faint tabular-nums">
+              {t('admin.media.lyricsCount', { count: result.total })}
+            </p>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => setReloadKey((key) => key + 1)}
+          disabled={busy}
+          className={secondaryButtonClass}
+        >
+          {busy ? t('admin.common.working') : t('admin.media.lyricsRefresh')}
+        </button>
+      </div>
+
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          handleSearchSubmit();
+        }}
+        className="mb-3 flex flex-wrap items-center gap-2"
+      >
+        <div className="min-w-[220px] flex-1">
+          <input
+            type="text"
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+            placeholder={t('admin.media.lyricsSearchPlaceholder')}
+            aria-label={t('admin.media.lyricsSearchPlaceholder')}
+            className={inputClass}
+          />
+        </div>
+        <Select
+          value={modeFilter === '' ? ALL_LYRICS_MODES : modeFilter}
+          onValueChange={handleModeChange}
+          options={modeOptions}
+          ariaLabel={t('admin.media.lyricsFilterAriaLabel')}
+          className="h-[37px] min-w-[144px] bg-panel"
+        />
+        <button type="submit" disabled={busy} className={primaryButtonClass}>
+          {t('lyrics.searchAction')}
+        </button>
+        {(searchInput !== '' || appliedQuery !== '') && (
+          <button type="button" onClick={handleClearSearch} disabled={busy} className={secondaryButtonClass}>
+            {t('admin.media.lyricsClearSearch')}
+          </button>
+        )}
+      </form>
+
+      {result === null ? (
+        <p className="py-8 text-center text-sm text-faint">{t('common.loading')}</p>
+      ) : result.mappings.length === 0 ? (
+        <p className="rounded-md border border-dashed border-hairline bg-panel px-4 py-8 text-center text-sm text-faint">
+          {hasFilters ? t('admin.media.lyricsEmptyFiltered') : t('admin.media.lyricsEmpty')}
+        </p>
+      ) : (
+        <div className="overflow-hidden rounded-md border border-hairline bg-panel">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[820px] border-collapse text-left text-xs">
+              <thead className="bg-panel-2 text-[10px] uppercase tracking-[0.08em] text-faint">
+                <tr>
+                  <th className="px-3 py-2 font-medium">{t('admin.media.lyricsColSource')}</th>
+                  <th className="px-3 py-2 font-medium">{t('admin.media.lyricsColMode')}</th>
+                  <th className="px-3 py-2 font-medium">{t('admin.media.lyricsColTarget')}</th>
+                  <th className="px-3 py-2 font-medium">{t('admin.media.lyricsColOffset')}</th>
+                  <th className="px-3 py-2 font-medium">{t('admin.media.lyricsColUpdated')}</th>
+                  <th className="px-3 py-2 text-right font-medium">{t('admin.playlist.actions')}</th>
+                </tr>
+              </thead>
+              <tbody className={busy ? 'opacity-60 transition-opacity' : undefined}>
+                {result.mappings.map((row) => {
+                  const sourceTitle = row.source_title || row.source_track_ref;
+                  const matchedProvider = resolveMatchedProvider(row);
+                  const modeKey = lyricsModeKeys[row.mode];
+                  const modeBadgeClass = lyricsModeBadgeClass[row.mode] ?? 'border-hairline bg-panel-2 text-muted';
+                  const isRowDeleting = deleting && deleteTarget?.source_track_ref === row.source_track_ref;
+                  return (
+                    <tr
+                      key={row.source_track_ref}
+                      className="border-t border-hairline align-top hover:bg-panel-2"
+                    >
+                      <td className="max-w-[240px] px-3 py-2.5">
+                        <div className="truncate text-[13px] font-medium text-paper" title={sourceTitle}>
+                          {sourceTitle}
+                        </div>
+                        {row.source_artist && (
+                          <div className="mt-0.5 truncate text-xs text-muted" title={row.source_artist}>
+                            {row.source_artist}
+                          </div>
+                        )}
+                        <div
+                          className="mt-0.5 truncate font-mono text-[11px] text-faint"
+                          title={row.source_track_ref}
+                        >
+                          {row.source_track_ref}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5">
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${modeBadgeClass}`}
+                        >
+                          {modeKey ? t(modeKey) : row.mode}
+                        </span>
+                      </td>
+                      <td className="max-w-[280px] px-3 py-2.5">
+                        {row.matched_track_ref ? (
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {matchedProvider && (
+                                <span className="inline-flex items-center rounded bg-panel-2 px-1.5 py-0.5 text-[11px] text-muted">
+                                  {t(`lyrics.providers.${matchedProvider}`, {
+                                    defaultValue: matchedProvider,
+                                  })}
+                                </span>
+                              )}
+                              {row.matched_title && (
+                                <span
+                                  className="min-w-0 truncate text-[13px] text-paper"
+                                  title={row.matched_title}
+                                >
+                                  {row.matched_title}
+                                </span>
+                              )}
+                              {row.has_tlrc && (
+                                <span className="inline-flex shrink-0 items-center rounded-full border border-hairline bg-panel-2 px-1.5 py-0.5 text-[10px] text-muted">
+                                  {t('lyrics.hasTranslation')}
+                                </span>
+                              )}
+                            </div>
+                            {row.matched_artist && (
+                              <div className="mt-0.5 truncate text-xs text-muted" title={row.matched_artist}>
+                                {row.matched_artist}
+                              </div>
+                            )}
+                            <div
+                              className="mt-0.5 truncate font-mono text-[11px] text-faint"
+                              title={row.matched_track_ref}
+                            >
+                              {row.matched_track_ref}
+                            </div>
+                          </div>
+                        ) : row.mode === 'custom' ? (
+                          <div className="flex flex-wrap items-center gap-1.5 text-muted">
+                            <span>{t('admin.media.lyricsModeCustom')}</span>
+                            {row.has_tlrc && (
+                              <span className="inline-flex shrink-0 items-center rounded-full border border-hairline bg-panel-2 px-1.5 py-0.5 text-[10px] text-muted">
+                                {t('lyrics.hasTranslation')}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-faint">{t('admin.common.none')}</span>
+                        )}
+                      </td>
+                      <td
+                        className={`whitespace-nowrap px-3 py-2.5 font-mono tabular-nums ${
+                          row.offset_ms !== 0 ? 'text-paper' : 'text-faint'
+                        }`}
+                      >
+                        {formatOffsetMs(row.offset_ms)}
+                      </td>
+                      <td className="max-w-[160px] whitespace-nowrap px-3 py-2.5">
+                        <div className="font-mono tabular-nums text-muted">
+                          {row.updated_at > 0 ? formatDateTime(row.updated_at) : t('admin.common.none')}
+                        </div>
+                        {row.updated_by && (
+                          <div
+                            className="mt-0.5 truncate font-mono text-[11px] text-faint"
+                            title={row.updated_by}
+                          >
+                            {row.updated_by}
+                          </div>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(row)}
+                          disabled={isRowDeleting}
+                          className="text-xs text-[#D05A4E] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {isRowDeleting ? t('admin.common.working') : t('admin.media.lyricsDelete')}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {(totalPages > 1 || hasPrev || hasNext) && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline px-3 py-2.5 text-xs text-muted">
+              <span className="font-mono tabular-nums text-faint">
+                {t('admin.media.lyricsPageRange', { from: rangeFrom, to: rangeTo, total })}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setOffset(Math.max(0, currentOffset - effectiveLimit))}
+                  disabled={!hasPrev || busy}
+                  className={secondaryButtonClass}
+                >
+                  {t('admin.media.lyricsPrevPage')}
+                </button>
+                <span className="font-mono tabular-nums text-faint">
+                  {t('admin.media.lyricsPageInfo', { page: currentPage, totalPages })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setOffset(currentOffset + effectiveLimit)}
+                  disabled={!hasNext || busy}
+                  className={secondaryButtonClass}
+                >
+                  {t('admin.media.lyricsNextPage')}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setDeleteTarget(null);
+        }}
+        title={t('admin.media.lyricsDeleteTitle')}
+        description={
+          deleteTarget ? t('admin.media.lyricsDeleteDesc', { title: deleteDisplayTitle }) : undefined
+        }
+        confirmText={deleting ? t('admin.common.working') : t('admin.media.lyricsDelete')}
+        cancelText={t('common.cancel')}
+        danger
+        onConfirm={() => void confirmDelete()}
+      />
+    </section>
   );
 }
