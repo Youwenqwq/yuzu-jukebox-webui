@@ -173,6 +173,7 @@ describe('SessionStore', () => {
       queueRevision: 1,
       radio,
       listeners: [{ id: 'g_1', name: 'Yuzu' }],
+      lyricsRevision: null,
     });
     client.close();
   });
@@ -388,6 +389,7 @@ describe('SessionStore', () => {
       queueRevision: null,
       listeners: [],
       radio: null,
+      lyricsRevision: null,
     });
     client.close();
   });
@@ -421,6 +423,7 @@ describe('SessionStore', () => {
       listeners: [{ id: 'g_1', name: 'Yuzu' }],
       queueRevision: 1,
       radio,
+      lyricsRevision: null,
     });
 
     client.close();
@@ -438,7 +441,55 @@ describe('SessionStore', () => {
       listeners: [],
       queueRevision: null,
       radio: null,
+      lyricsRevision: null,
     });
     vi.useRealTimers();
+  });
+
+  it('publishes lyricsRevision on lyrics.changed broadcasts and clears on room reset', async () => {
+    const { client, store, transport } = await createConnectedStore();
+    const subscriber = vi.fn();
+    store.subscribe(subscriber);
+
+    // Ignored when not in a room
+    transport.receive({
+      type: 'lyrics.changed',
+      data: { track_ref: 'bili:BV1xx', updated_at: 1_000 },
+    });
+    expect(store.getState().lyricsRevision).toBeNull();
+    expect(subscriber).not.toHaveBeenCalled();
+
+    await joinRoom(store, transport);
+    subscriber.mockClear();
+    const before = store.getState();
+
+    transport.receive({
+      type: 'lyrics.changed',
+      data: { track_ref: 'bili:BV1xx', updated_at: 1_700_000_000_001 },
+    });
+    const afterFirst = store.getState();
+    expect(subscriber).toHaveBeenCalledTimes(1);
+    expect(afterFirst.lyricsRevision).toEqual({
+      trackRef: 'bili:BV1xx',
+      updatedAt: 1_700_000_000_001,
+    });
+    expect(afterFirst.playback).toBe(before.playback);
+    expect(afterFirst.queue).toBe(before.queue);
+    expect(afterFirst.listeners).toBe(before.listeners);
+    expect(afterFirst.radio).toBe(before.radio);
+
+    transport.receive({
+      type: 'lyrics.changed',
+      data: { track_ref: 'bili:BV1xx', updated_at: 1_700_000_000_002 },
+    });
+    expect(store.getState().lyricsRevision).toEqual({
+      trackRef: 'bili:BV1xx',
+      updatedAt: 1_700_000_000_002,
+    });
+    expect(subscriber).toHaveBeenCalledTimes(2);
+
+    // Closing resets room and clears lyricsRevision
+    client.close();
+    expect(store.getState().lyricsRevision).toBeNull();
   });
 });
