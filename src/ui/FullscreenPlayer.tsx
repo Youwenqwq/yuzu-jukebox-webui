@@ -9,8 +9,9 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type JSX } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, Pause, Play } from 'lucide-react';
-import { client } from '../app/session';
+import { ChevronDown, Loader2, Pause, Play, RotateCcw, Search } from 'lucide-react';
+import type { LyricsMeta, LyricsResult } from '../api/types';
+import { api, client } from '../app/session';
 import { audio, renderer } from '../app/player';
 import type { Playback } from '../protocol/types';
 import type { LyricLine } from '../player/lyrics';
@@ -21,7 +22,10 @@ import { coverSrc, originalCoverSrc } from './cover';
 import { SimilarButton } from './SimilarButton';
 import { pushOverlayCloser, removeOverlayCloser } from './backbutton';
 import { LyricsPanel } from './LyricsPanel';
+import { LyricsMatchDialog } from './LyricsMatchDialog';
+import { formatLyricsOffset, formatLyricsSourceBadge } from './lyricsHelpers';
 import { formatClock, formatMs } from './format';
+import { useToast } from './toast';
 
 type NameOf = (id: string, snapshot?: string) => string;
 
@@ -29,12 +33,16 @@ export function FullscreenPlayer(props: {
   playback: Playback;
   nameOf: NameOf;
   lines: LyricLine[] | null;
+  lyricsMeta: LyricsMeta | null;
   lyricsLoading: boolean;
+  onLyricsApplied: (res: LyricsResult | null) => void;
   onClose: () => void;
 }): JSX.Element {
-  const { playback, nameOf, lines, lyricsLoading, onClose } = props;
+  const { playback, nameOf, lines, lyricsMeta, lyricsLoading, onLyricsApplied, onClose } = props;
   const { t } = useTranslation();
+  const { show, showError } = useToast();
   const current = playback.current!; // 挂载方保证 current 非空
+  const editable = lyricsMeta?.editable === true;
 
   const [, forceTick] = useReducer((x: number) => x + 1, 0);
   const [glow, setGlow] = useState<[string, string] | null>(null);
@@ -48,6 +56,10 @@ export function FullscreenPlayer(props: {
   }, []);
   // chrome 自动隐去：活动后 2.8s 无操作即淡出（光标同隐），任何指针活动唤醒
   const [chromeVisible, setChromeVisible] = useState(true);
+  const [controlsHovered, setControlsHovered] = useState(false);
+  const [matchDialogOpen, setMatchDialogOpen] = useState(false);
+  const matchDialogOpenRef = useRef(false);
+  matchDialogOpenRef.current = matchDialogOpen;
   const idleTimerRef = useRef<number | null>(null);
   // 退出动画：先滑下再卸载（280ms 与 CSS transition 对齐）
   const [closing, setClosing] = useState(false);
@@ -63,11 +75,102 @@ export function FullscreenPlayer(props: {
     idleTimerRef.current = window.setTimeout(() => setChromeVisible(false), 2800);
   }, []);
 
+  // 切歌或不可编辑时关闭匹配弹窗并清空未完成的偏移调整状态
+  const [pendingOffsetMs, setPendingOffsetMs] = useState<number | null>(null);
+  const [resettingLyrics, setResettingLyrics] = useState(false);
+  const trackRefRef = useRef(current.track_ref);
+  trackRefRef.current = current.track_ref;
+  const onLyricsAppliedRef = useRef(onLyricsApplied);
+  onLyricsAppliedRef.current = onLyricsApplied;
+  const desiredOffsetRef = useRef<number | null>(null);
+  const offsetInFlightRef = useRef(false);
+
+  useEffect(() => {
+    setMatchDialogOpen(false);
+    setPendingOffsetMs(null);
+    desiredOffsetRef.current = null;
+  }, [current.track_ref]);
+
+  useEffect(() => {
+    if (!editable) setMatchDialogOpen(false);
+  }, [editable]);
+
+  const flushOffsetQueue = useCallback(() => {
+    if (offsetInFlightRef.current) return;
+    const target = desiredOffsetRef.current;
+    if (target === null) return;
+    const targetTrackRef = trackRefRef.current;
+    offsetInFlightRef.current = true;
+    void (async () => {
+      let lastRes: LyricsResult | null = null;
+      let lastSent = target;
+      try {
+        while (desiredOffsetRef.current !== null && trackRefRef.current === targetTrackRef) {
+          const nextMs = desiredOffsetRef.current;
+          desiredOffsetRef.current = null;
+          lastSent = nextMs;
+          lastRes = await api.updateLyrics({
+            track_ref: targetTrackRef,
+            mode: 'offset',
+            offset_ms: nextMs,
+          });
+        }
+        if (trackRefRef.current === targetTrackRef && lastRes) {
+          onLyricsAppliedRef.current(lastRes);
+          show(t('lyrics.toastOffsetSaved', { offset: formatLyricsOffset(lastSent) }));
+        }
+      } catch (err) {
+        if (trackRefRef.current === targetTrackRef) {
+          desiredOffsetRef.current = null;
+          showError(err);
+        }
+      } finally {
+        offsetInFlightRef.current = false;
+        if (trackRefRef.current === targetTrackRef) {
+          if (desiredOffsetRef.current !== null) {
+            flushOffsetQueue();
+          } else {
+            setPendingOffsetMs(null);
+          }
+        }
+      }
+    })();
+  }, [show, showError, t]);
+
+  const serverOffsetMs = lyricsMeta?.offset_ms ?? 0;
+  const displayOffsetMs = pendingOffsetMs ?? serverOffsetMs;
+
+  const adjustOffset = (nextMs: number) => {
+    const rounded = Math.round(nextMs);
+    desiredOffsetRef.current = rounded;
+    setPendingOffsetMs(rounded);
+    flushOffsetQueue();
+  };
+
+  const handleQuickReset = () => {
+    if (resettingLyrics) return;
+    const targetTrackRef = current.track_ref;
+    setResettingLyrics(true);
+    void api
+      .rematchLyrics(targetTrackRef)
+      .then((res) => {
+        if (trackRefRef.current !== targetTrackRef) return;
+        show(t('lyrics.toastReset'));
+        onLyricsAppliedRef.current(res);
+      })
+      .catch(showError)
+      .finally(() => {
+        if (trackRefRef.current === targetTrackRef) setResettingLyrics(false);
+      });
+  };
+
   // 进度/歌词高亮 1s 重算；ESC 关闭；打开期间锁定背景滚动；压入返回键栈
   useEffect(() => {
     const id = setInterval(forceTick, 1000);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closePlayer();
+      if (e.key === 'Escape' && !e.defaultPrevented && !matchDialogOpenRef.current) {
+        closePlayer();
+      }
     };
     document.addEventListener('keydown', onKey);
     // 全屏期间锁死背景滚动：body/html 之外，外壳的滚动容器是 <main>（overflow-y-auto），
@@ -113,22 +216,182 @@ export function FullscreenPlayer(props: {
     if (colors) setGlow(colors);
   };
 
+  const effectiveChromeVisible = chromeVisible || controlsHovered || matchDialogOpen;
   const chromeFade = `transition-opacity duration-500 ${
-    chromeVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
+    effectiveChromeVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
   }`;
 
-  const lyricsBlock = (align: 'center' | 'left') =>
-    lyricsLoading || lines === null ? (
-      <p className="pt-24 text-center text-sm text-faint">{t('lyrics.loading')}</p>
-    ) : (
-      <LyricsPanel
-        lines={lines}
-        activeIndex={activeLineIndex(lines, pos)}
-        emptyText={t('lyrics.unavailable')}
-        large
-        align={align}
-      />
+  const lyricsSourceCompact = editable
+    ? formatLyricsSourceBadge(lyricsMeta, t, 'compact')
+    : '';
+
+  const lyricsEmptyText =
+    editable && lyricsMeta?.source === 'none'
+      ? t('lyrics.markedNone')
+      : editable && lyricsMeta?.source === 'unmatched'
+        ? t('lyrics.unmatched')
+        : t('lyrics.unavailable');
+
+  const lyricsToolbar = (align: 'center' | 'left') => {
+    if (!editable) return null;
+    const isDesktopBar = align === 'left';
+    const earlierTitle = `${t('lyrics.offsetEarlier')} · ${t('lyrics.offsetTooltip')}`;
+    const laterTitle = `${t('lyrics.offsetLater')} · ${t('lyrics.offsetTooltip')}`;
+    return (
+      <div
+        onClick={(e) => e.stopPropagation()}
+        onPointerEnter={isDesktopBar ? () => setControlsHovered(true) : undefined}
+        onPointerLeave={
+          isDesktopBar
+            ? () => {
+                setControlsHovered(false);
+                wake();
+              }
+            : undefined
+        }
+        className={`flex-none pt-3 ${isDesktopBar ? `flex justify-start ${chromeFade}` : 'flex justify-center'}`}
+      >
+        <div className="inline-flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1.5 rounded-2xl border border-white/12 bg-black/30 px-3 py-1.5 text-[12px] text-paper/90 [[data-scheme=light]_&]:border-black/10 [[data-scheme=light]_&]:bg-white/60">
+          {lyricsSourceCompact && (
+            <span className="max-w-[12rem] truncate text-muted">{lyricsSourceCompact}</span>
+          )}
+          <span className="hidden h-3 w-px bg-white/15 sm:inline-block [[data-scheme=light]_&]:bg-black/15" />
+          <div
+            role="group"
+            aria-label={t('lyrics.offsetLabel')}
+            title={t('lyrics.offsetTooltip')}
+            className="inline-flex items-center gap-0.5 font-mono text-[11.5px] tabular-nums"
+          >
+            <button
+              type="button"
+              title={earlierTitle}
+              aria-label={`${t('lyrics.offsetEarlier')} 1s`}
+              onClick={() => adjustOffset(displayOffsetMs - 1000)}
+              className="rounded px-1.5 py-0.5 text-muted transition hover:bg-white/10 hover:text-paper [[data-scheme=light]_&]:hover:bg-black/8"
+            >
+              -1s
+            </button>
+            <button
+              type="button"
+              title={earlierTitle}
+              aria-label={`${t('lyrics.offsetEarlier')} 0.5s`}
+              onClick={() => adjustOffset(displayOffsetMs - 500)}
+              className="rounded px-1.5 py-0.5 text-muted transition hover:bg-white/10 hover:text-paper [[data-scheme=light]_&]:hover:bg-black/8"
+            >
+              -0.5s
+            </button>
+            <button
+              type="button"
+              disabled={displayOffsetMs === 0}
+              title={t('lyrics.offsetReset')}
+              aria-label={`${t('lyrics.offsetLabel')} ${formatLyricsOffset(displayOffsetMs)} (${t('lyrics.offsetReset')})`}
+              onClick={() => adjustOffset(0)}
+              className="min-w-[3.4rem] rounded px-1.5 py-0.5 text-center font-medium text-paper transition hover:bg-white/10 disabled:cursor-default disabled:opacity-75 disabled:hover:bg-transparent [[data-scheme=light]_&]:hover:bg-black/8"
+            >
+              {formatLyricsOffset(displayOffsetMs)}
+            </button>
+            <button
+              type="button"
+              title={laterTitle}
+              aria-label={`${t('lyrics.offsetLater')} 0.5s`}
+              onClick={() => adjustOffset(displayOffsetMs + 500)}
+              className="rounded px-1.5 py-0.5 text-muted transition hover:bg-white/10 hover:text-paper [[data-scheme=light]_&]:hover:bg-black/8"
+            >
+              +0.5s
+            </button>
+            <button
+              type="button"
+              title={laterTitle}
+              aria-label={`${t('lyrics.offsetLater')} 1s`}
+              onClick={() => adjustOffset(displayOffsetMs + 1000)}
+              className="rounded px-1.5 py-0.5 text-muted transition hover:bg-white/10 hover:text-paper [[data-scheme=light]_&]:hover:bg-black/8"
+            >
+              +1s
+            </button>
+          </div>
+          <span className="hidden h-3 w-px bg-white/15 sm:inline-block [[data-scheme=light]_&]:bg-black/15" />
+          <button
+            type="button"
+            onClick={() => setMatchDialogOpen(true)}
+            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-muted transition hover:bg-white/10 hover:text-paper [[data-scheme=light]_&]:hover:bg-black/8"
+          >
+            <Search className="h-3.5 w-3.5" />
+            <span>{t('lyrics.changeLyrics')}</span>
+          </button>
+        </div>
+      </div>
     );
+  };
+
+  const lyricsBlock = (align: 'center' | 'left') => {
+    if (lyricsLoading || lines === null) {
+      return <p className="pt-24 text-center text-sm text-faint">{t('lyrics.loading')}</p>;
+    }
+    if (lines.length === 0) {
+      if (!editable) {
+        return (
+          <LyricsPanel
+            lines={lines}
+            activeIndex={-1}
+            emptyText={t('lyrics.unavailable')}
+            large
+            align={align}
+          />
+        );
+      }
+      return (
+        <div
+          className={`flex h-full flex-col justify-center ${
+            align === 'center' ? 'items-center text-center' : 'items-start text-left'
+          }`}
+        >
+          <p className="text-[15px] text-faint">{lyricsEmptyText}</p>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="mt-4 flex flex-wrap items-center gap-2.5"
+          >
+            <button
+              type="button"
+              onClick={() => setMatchDialogOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-[13px] font-medium text-on-accent transition hover:brightness-105"
+            >
+              <Search className="h-3.5 w-3.5" />
+              <span>{t('lyrics.searchMatch')}</span>
+            </button>
+            {lyricsMeta?.source === 'none' && (
+              <button
+                type="button"
+                disabled={resettingLyrics}
+                onClick={handleQuickReset}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/25 px-3.5 py-1.5 text-[13px] text-paper/90 transition hover:border-white/30 hover:text-paper disabled:opacity-50 [[data-scheme=light]_&]:border-black/15 [[data-scheme=light]_&]:bg-white/60"
+              >
+                {resettingLyrics ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="h-3.5 w-3.5" />
+                )}
+                <span>{t('lyrics.resetAuto')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="flex h-full flex-col">
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <LyricsPanel
+            lines={lines}
+            activeIndex={activeLineIndex(lines, pos)}
+            emptyText={t('lyrics.unavailable')}
+            large
+            align={align}
+          />
+        </div>
+        {lyricsToolbar(align)}
+      </div>
+    );
+  };
 
   // 四层舞台背景：深压的虚化封面 → 克制的双极光团 → 均一暗纱 → 暗角。
   // 干净的关键：环境整体压到近黑，封面色以「黑上的染色」存在，而非中灰泥浆。
@@ -205,7 +468,8 @@ export function FullscreenPlayer(props: {
   // （26s/34s 漂移 scale 撑出四面滚动区，玩家看似缓慢向右下伸展）。动画移到内层。
   return createPortal(
     <div
-      className={`fixed inset-0 z-50 overflow-hidden ${chromeVisible ? '' : 'cursor-none'}`}
+      className={`fixed inset-0 z-50 overflow-hidden ${effectiveChromeVisible ? '' : 'cursor-none'}`}
+      role="dialog" aria-modal="true" aria-label={t('room.expand')}
       onPointerMove={wake}
     >
       {/* bg-hall 挂内层：外层无背景，整体（背景+内容）随动画一起下进下出，
@@ -305,7 +569,9 @@ export function FullscreenPlayer(props: {
             view === 'lyrics' ? 'fs-view-enter' : everSwitched ? 'fs-view-leave' : 'fs-view-hidden'
           }`}
         >
-          <div className="h-full px-2 py-12">{lyricsBlock('center')}</div>
+          <div className="h-full px-2 pt-12 pb-[calc(env(safe-area-inset-bottom)+1.5rem)]">
+            {lyricsBlock('center')}
+          </div>
         </div>
       </div>
 
@@ -360,6 +626,23 @@ export function FullscreenPlayer(props: {
         </div>
       </div>
       </div>
+      {editable && (
+        <LyricsMatchDialog
+          open={matchDialogOpen}
+          onOpenChange={(nextOpen) => {
+            setMatchDialogOpen(nextOpen);
+            if (!nextOpen) wake();
+          }}
+          track={{
+            track_ref: current.track_ref,
+            title: current.title,
+            artist: current.artist,
+            duration_ms: current.duration_ms,
+          }}
+          meta={lyricsMeta}
+          onApplied={onLyricsApplied}
+        />
+      )}
     </div>,
     document.body,
   );

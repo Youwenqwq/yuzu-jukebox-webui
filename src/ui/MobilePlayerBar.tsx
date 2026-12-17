@@ -60,7 +60,12 @@ export function MobilePlayerBar(): JSX.Element | null {
 
   const playback = state.playback;
   const current = playback.current;
-  const { lines: lyrics, loading: lyricsLoading } = useLyrics(current?.track_ref);
+  const {
+    lines: lyrics,
+    meta: lyricsMeta,
+    loading: lyricsLoading,
+    applyResult: applyLyricsResult,
+  } = useLyrics(current?.track_ref);
 
   // 悬浮条出入动画：出现自底部滑入，current 消失时先滑下再卸载（250ms 对齐 CSS）
   const playing = Boolean(current);
@@ -171,7 +176,9 @@ export function MobilePlayerBar(): JSX.Element | null {
           playback={playback}
           nameOf={nameOf}
           lines={lyrics}
+          lyricsMeta={lyricsMeta}
           lyricsLoading={lyricsLoading}
+          onLyricsApplied={applyLyricsResult}
           onClose={() => setFullscreenOpen(false)}
         />
       )}
