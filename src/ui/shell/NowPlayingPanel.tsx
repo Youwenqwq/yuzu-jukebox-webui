@@ -7,8 +7,11 @@ import type { Contributor } from '../../protocol/types';
 import { ArtistLinks, artistHref, splitArtistNames } from '../artist';
 import { coverSrc } from '../cover';
 import { useProviders, useRoomState } from '../hooks';
+import { LyricsMatchDialog } from '../LyricsMatchDialog';
+import { formatLyricsSourceBadge } from '../lyricsHelpers';
 import { useShell } from '../shellContext';
 import { useToast } from '../toast';
+import { useLyrics } from '../useLyrics';
 
 export function NowPlayingPanel() {
   const { t } = useTranslation();
@@ -17,10 +20,21 @@ export function NowPlayingPanel() {
   const { nameOf, setNowPlayingOpen, setQueueOpen } = useShell();
   const { show, showError } = useToast();
   const [likedRefs, setLikedRefs] = useState<Set<string>>(() => new Set());
+  const [lyricsDialogOpen, setLyricsDialogOpen] = useState(false);
 
   const current = state.playback.current;
   const next = state.queue[0];
   const currentRef = current?.track_ref;
+  const { meta: lyricsMeta, applyResult: applyLyricsResult } = useLyrics(currentRef);
+  const lyricsEditable = lyricsMeta?.editable === true;
+
+  useEffect(() => {
+    setLyricsDialogOpen(false);
+  }, [currentRef]);
+
+  useEffect(() => {
+    if (!lyricsEditable) setLyricsDialogOpen(false);
+  }, [lyricsEditable]);
   const accountTarget = (() => {
     if (!currentRef) return null;
     const separator = currentRef.indexOf(':');
@@ -142,6 +156,24 @@ export function NowPlayingPanel() {
             </span>
           </div>
 
+          {lyricsEditable && (
+            <div className="mt-2.5 flex items-center justify-between gap-2 text-[13px]">
+              <span className="flex-none text-muted">{t('lyrics.npStatus')}</span>
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="min-w-0 truncate text-paper">
+                  {formatLyricsSourceBadge(lyricsMeta, t, 'compact')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLyricsDialogOpen(true)}
+                  className="flex-none rounded-full border border-hairline px-2.5 py-0.5 text-[12px] text-muted transition hover:border-faint hover:bg-[var(--hover)] hover:text-paper"
+                >
+                  {t('lyrics.npConfigure')}
+                </button>
+              </div>
+            </div>
+          )}
+
           {next && (
             <section className="mt-6">
               <h3 className="mb-2 text-[15px] font-semibold text-paper">{t('np.next')}</h3>
@@ -182,6 +214,20 @@ export function NowPlayingPanel() {
         <div className="grid min-h-0 flex-1 place-items-center px-6 pb-16 text-center">
           <p className="text-[14px] leading-6 text-muted">{t('np.empty')}</p>
         </div>
+      )}
+      {current && lyricsEditable && (
+        <LyricsMatchDialog
+          open={lyricsDialogOpen}
+          onOpenChange={setLyricsDialogOpen}
+          track={{
+            track_ref: current.track_ref,
+            title: current.title,
+            artist: current.artist,
+            duration_ms: current.duration_ms,
+          }}
+          meta={lyricsMeta}
+          onApplied={applyLyricsResult}
+        />
       )}
     </div>
   );

@@ -51,8 +51,9 @@ describe('buildLyricInfo', () => {
     expect(JSON.parse(json!)).not.toHaveProperty('translationLyric');
   });
 
-  it('returns null for null lyrics or LRC without timestamps', () => {
+  it('returns null for null lyrics, type none, or LRC without timestamps', () => {
     expect(buildLyricInfo(makeTrack(), null)).toBeNull();
+    expect(buildLyricInfo(makeTrack(), { type: 'none', lrc: '' })).toBeNull();
     expect(buildLyricInfo(makeTrack(), makeLyrics({ lrc: 'no timestamps here' }))).toBeNull();
     expect(buildLyricInfo(makeTrack(), makeLyrics({ tlrc: 'no timestamps' }))).not.toBeNull();
   });
@@ -167,5 +168,66 @@ describe('createNativeLyricsSync', () => {
     expect(payloads[0]).toContain('ncm:2707450677');
     expect(payloads[1]).toContain('ncm:42');
     expect(payloads[2]).toContain('ncm:42');
+  });
+
+  it('re-fetches and pushes updated lyrics when revision changes for the same track', async () => {
+    const { plugin } = fakePlugin();
+    const fetchLyrics = vi
+      .fn<() => Promise<LyricsResult | null>>()
+      .mockResolvedValueOnce(makeLyrics({ lrc: '[00:00.00]旧歌词' }))
+      .mockResolvedValueOnce(makeLyrics({ lrc: '[00:00.00]新匹配歌词', tlrc: undefined }));
+    const sync = createNativeLyricsSync(plugin, fetchLyrics);
+    const track = makeTrack({ track_ref: 'bili:BV1xx' });
+
+    sync.sync(track);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchLyrics).toHaveBeenCalledTimes(1);
+    expect(plugin.setLyricInfo).toHaveBeenNthCalledWith(1, { lyricInfo: null });
+    expect(plugin.setLyricInfo).toHaveBeenNthCalledWith(2, {
+      lyricInfo: expect.stringContaining('旧歌词'),
+    });
+
+    // 同曲目收到 lyrics.changed 新版本：取消旧补交、清旧词、重拉、推新词 + 800ms 补交
+    sync.sync(track, 1_700_000_000_100);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchLyrics).toHaveBeenCalledTimes(2);
+    expect(plugin.setLyricInfo).toHaveBeenNthCalledWith(3, { lyricInfo: null });
+    expect(plugin.setLyricInfo).toHaveBeenNthCalledWith(4, {
+      lyricInfo: expect.stringContaining('新匹配歌词'),
+    });
+
+    // 同一 revision 再次触发保持幂等
+    sync.sync(track, 1_700_000_000_100);
+    expect(fetchLyrics).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(800);
+    expect(plugin.setLyricInfo).toHaveBeenCalledTimes(5);
+    expect(plugin.setLyricInfo).toHaveBeenNthCalledWith(5, {
+      lyricInfo: expect.stringContaining('新匹配歌词'),
+    });
+  });
+
+  it('clears lockscreen lyrics and stays empty when updated lyrics return type none', async () => {
+    const { plugin } = fakePlugin();
+    const fetchLyrics = vi
+      .fn<() => Promise<LyricsResult | null>>()
+      .mockResolvedValueOnce(makeLyrics({ lrc: '[00:00.00]原始歌词' }))
+      .mockResolvedValueOnce({
+        type: 'none',
+        lrc: '',
+        meta: { source: 'none', editable: true, offset_ms: 0 },
+      });
+    const sync = createNativeLyricsSync(plugin, fetchLyrics);
+    const track = makeTrack({ track_ref: 'bili:BV1xx' });
+
+    sync.sync(track);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(plugin.setLyricInfo).toHaveBeenCalledTimes(3);
+
+    sync.sync(track, 1_700_000_000_200);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchLyrics).toHaveBeenCalledTimes(2);
+    expect(plugin.setLyricInfo).toHaveBeenCalledTimes(4);
+    expect(plugin.setLyricInfo).toHaveBeenNthCalledWith(4, { lyricInfo: null });
   });
 });

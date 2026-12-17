@@ -3,6 +3,7 @@ import { QueueReplica, type QueuePatchPart, type QueueSnapshotPart } from './que
 import type {
   Listener,
   ListenersChanged,
+  LyricsChanged,
   Playback,
   QueueAddAck,
   QueueEntry,
@@ -12,6 +13,11 @@ import type {
 } from './types';
 import { YuzuError } from './types';
 
+export interface LyricsRevision {
+  readonly trackRef: string;
+  readonly updatedAt: number;
+}
+
 export interface RoomState {
   roomId: string | null;
   playback: Playback;
@@ -19,6 +25,7 @@ export interface RoomState {
   queueRevision: number | null;
   listeners: Listener[];
   radio: RadioState | null;
+  readonly lyricsRevision: LyricsRevision | null;
 }
 
 type SnapshotType =
@@ -32,7 +39,8 @@ type BufferedSnapshot =
   | { type: 'queue.snapshot'; data: QueueSnapshotPart }
   | { type: 'queue.patch'; data: QueuePatchPart }
   | { type: 'radio.changed'; data: RadioChanged }
-  | { type: 'listeners.changed'; data: ListenersChanged };
+  | { type: 'listeners.changed'; data: ListenersChanged }
+  | { type: 'lyrics.changed'; data: LyricsChanged };
 
 interface JoinTracker {
   joined: boolean;
@@ -59,6 +67,7 @@ export class SessionStore {
     queueRevision: null,
     listeners: [],
     radio: null,
+    lyricsRevision: null,
   };
   private readonly subscribers = new Set<() => void>();
   private readonly queueReplica = new QueueReplica();
@@ -80,6 +89,9 @@ export class SessionStore {
     });
     client.onBroadcast('listeners.changed', (data) => {
       this.applyListeners(data as ListenersChanged);
+    });
+    client.onBroadcast('lyrics.changed', (data) => {
+      this.applyLyricsChanged(data as LyricsChanged);
     });
     client.onStatusChange((status) => {
       if (status === 'offline') {
@@ -161,6 +173,9 @@ export class SessionStore {
             break;
           case 'listeners.changed':
             this.applyListeners(snapshot.data);
+            break;
+          case 'lyrics.changed':
+            this.applyLyricsChanged(snapshot.data);
             break;
         }
       }
@@ -325,6 +340,18 @@ export class SessionStore {
     this.advanceJoin('listeners.changed');
   }
 
+  private applyLyricsChanged(data: LyricsChanged): void {
+    if (this.joining !== null && !this.joining.joined) {
+      this.joining.buffered.push({ type: 'lyrics.changed', data });
+      return;
+    }
+    if (this.state.roomId === null) return;
+    this.publish({
+      ...this.state,
+      lyricsRevision: { trackRef: data.track_ref, updatedAt: data.updated_at },
+    });
+  }
+
   private advanceJoin(type: SnapshotType): void {
     const tracker = this.joining;
     if (tracker === null || !tracker.joined) return;
@@ -365,6 +392,7 @@ export class SessionStore {
       queueRevision: null,
       listeners: [],
       radio: null,
+      lyricsRevision: null,
     });
   }
 
@@ -395,6 +423,7 @@ export class SessionStore {
       queueRevision: null,
       listeners: [],
       radio: null,
+      lyricsRevision: null,
     };
 
     if (
@@ -403,7 +432,8 @@ export class SessionStore {
       this.state.queue.length > 0 ||
       this.state.queueRevision !== null ||
       this.state.listeners.length > 0 ||
-      this.state.radio !== null
+      this.state.radio !== null ||
+      this.state.lyricsRevision !== null
     ) {
       this.publish(nextState);
     }

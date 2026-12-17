@@ -463,10 +463,74 @@ export interface RoomControllerGrant {
   capability: 'controller';
 }
 
+export type LyricsSource = 'native' | 'auto' | 'manual' | 'custom' | 'none' | 'unmatched';
+
+export interface LyricsMeta {
+  source: LyricsSource;
+  editable: boolean;
+  offset_ms: number;
+  matched_track_ref?: string;
+  matched_provider?: string;
+  matched_title?: string;
+  matched_artist?: string;
+  matched_duration_ms?: number;
+  suggested_query?: string;
+  updated_by?: string;
+  updated_at?: number;
+}
+
 export interface LyricsResult {
-  type: 'lrc';
+  type: 'lrc' | 'none';
   lrc: string;
   tlrc?: string;
+  meta?: LyricsMeta;
+}
+
+export interface LyricsCandidate {
+  track_ref: string;
+  provider: string;
+  title: string;
+  artist: string;
+  album?: string;
+  duration_ms: number;
+  cover_url?: string;
+}
+
+export interface LyricsSearchResult {
+  query: string;
+  providers: string[];
+  candidates: LyricsCandidate[];
+}
+
+export type UpdateLyricsInput =
+  | { track_ref: string; mode: 'manual'; matched_track_ref: string; offset_ms?: number }
+  | { track_ref: string; mode: 'custom'; lrc: string; tlrc?: string; offset_ms?: number }
+  | { track_ref: string; mode: 'none' }
+  | { track_ref: string; mode: 'offset'; offset_ms: number };
+
+export type LyricsMappingMode = 'auto' | 'manual' | 'custom' | 'none' | 'miss';
+
+export interface LyricsMappingInfo {
+  source_track_ref: string;
+  source_title: string;
+  source_artist: string;
+  mode: LyricsMappingMode;
+  matched_track_ref?: string;
+  matched_provider?: string;
+  matched_title?: string;
+  matched_artist?: string;
+  matched_duration_ms?: number;
+  has_tlrc: boolean;
+  offset_ms: number;
+  updated_by?: string;
+  updated_at: number;
+}
+
+export interface LyricsMappingsResult {
+  mappings: LyricsMappingInfo[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface ExternalBindingCode {

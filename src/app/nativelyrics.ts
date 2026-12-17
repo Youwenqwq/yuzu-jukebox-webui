@@ -37,8 +37,11 @@ export function buildLyricInfo(current: CurrentTrack, lyrics: LyricsResult | nul
 }
 
 export interface NativeLyricsSync {
-  /** 当前曲目变化时调用（null = 离房/无曲目）：先清旧歌词，再异步取新歌词提交。 */
-  sync(current: CurrentTrack | null): void;
+  /**
+   * 当前曲目或当前曲目歌词版本变化时调用（null = 离房/无曲目）：
+   * 先清旧歌词，再异步取新歌词提交。
+   */
+  sync(current: CurrentTrack | null, revision?: number): void;
 }
 
 /** 可注入插件与取词函数的工厂：测试用 fake，生产由模块级单例注入。 */
@@ -47,6 +50,7 @@ export function createNativeLyricsSync(
   fetchLyrics: (trackRef: string) => Promise<LyricsResult | null>,
 ): NativeLyricsSync {
   let currentRef: string | null = null;
+  let currentRevision: number | undefined = undefined;
   let seq = 0;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -55,16 +59,18 @@ export function createNativeLyricsSync(
   };
 
   return {
-    sync(current) {
+    sync(current, revision) {
       const ref = current?.track_ref ?? null;
-      if (ref === currentRef) return; // 同曲目幂等（store 高频 publish）
+      const rev = ref === null ? undefined : revision;
+      if (ref === currentRef && rev === currentRevision) return; // 同曲目同版本幂等（store 高频 publish）
       currentRef = ref;
+      currentRevision = rev;
       const mySeq = ++seq;
       if (retryTimer !== null) {
         clearTimeout(retryTimer);
         retryTimer = null;
       }
-      // 协议 §5.2：切歌立即移除上一首歌词，避免旧词匹配新曲
+      // 协议 §5.2：切歌或同曲目歌词更新时立即移除上一份歌词，避免旧词匹配新曲
       push(null);
       if (current === null || ref === null) return;
 

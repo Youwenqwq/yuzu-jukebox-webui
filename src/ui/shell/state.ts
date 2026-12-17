@@ -113,11 +113,19 @@ function usePlaybackWiring(canControl: boolean): void {
     return () => clearInterval(id);
   }, []);
 
-  // ColorOS 锁屏歌词：曲目变化时由歌词桥处理（切歌清旧词 → 拉新词提交）。
+  // ColorOS 锁屏歌词：曲目变化或当前曲目歌词更新时由歌词桥处理（清旧词 → 拉新词提交）。
   // 歌词与播放授权无关，所有听众都推；非原生平台 nativeLyrics 为 null。
   useEffect(() => {
     if (!nativeLyrics) return undefined;
-    const handle = () => nativeLyrics.sync(roomStore.getState().playback.current);
+    const handle = () => {
+      const { playback, lyricsRevision } = roomStore.getState();
+      const current = playback.current;
+      const revision =
+        current && lyricsRevision?.trackRef === current.track_ref
+          ? lyricsRevision.updatedAt
+          : undefined;
+      nativeLyrics.sync(current, revision);
+    };
     handle();
     return roomStore.subscribe(handle);
   }, []);

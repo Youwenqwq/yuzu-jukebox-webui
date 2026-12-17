@@ -23,7 +23,12 @@ import type {
   IntegrationSubjectLink,
   IntegrationSubjectLinkInfo,
   UpdateIntegrationRequest,
+  LyricsCandidate,
+  LyricsMappingInfo,
+  LyricsMappingMode,
+  LyricsMappingsResult,
   LyricsResult,
+  LyricsSearchResult,
   MovePlaylistItemResult,
   OidcConfig,
   PlayerCommandOp,
@@ -52,6 +57,7 @@ import type {
   SearchEntity,
   SearchTrack,
   StatsEntry,
+  UpdateLyricsInput,
   UpdatePlayerInput,
   UpdatePlaylistMetaInput,
   UpdateRoomInput,
@@ -864,6 +870,104 @@ export class ApiClient {
       return null;
     }
     return this.#readJson<LyricsResult>(response);
+  }
+
+  async searchLyrics(params: {
+    q?: string;
+    trackRef?: string;
+    provider?: string;
+    limit?: number;
+  }): Promise<LyricsSearchResult> {
+    const query = new URLSearchParams();
+    if (params.q) {
+      query.set('q', params.q);
+    }
+    if (params.trackRef) {
+      query.set('track_ref', params.trackRef);
+    }
+    if (params.provider) {
+      query.set('provider', params.provider);
+    }
+    if (params.limit !== undefined) {
+      query.set('limit', String(params.limit));
+    }
+    const qs = query.toString();
+    const path = qs ? `/api/v1/lyrics/search?${qs}` : '/api/v1/lyrics/search';
+    const result = await this.#json<{
+      query: string;
+      providers: string[] | null;
+      candidates: LyricsCandidate[] | null;
+    }>(path);
+    return {
+      query: result.query,
+      providers: asList(result.providers),
+      candidates: asList(result.candidates),
+    };
+  }
+
+  async updateLyrics(input: UpdateLyricsInput): Promise<LyricsResult> {
+    return this.#json<LyricsResult>('/api/v1/lyrics', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  }
+
+  async rematchLyrics(trackRef: string): Promise<LyricsResult> {
+    const query = new URLSearchParams({ track_ref: trackRef, rematch: 'true' });
+    return this.#json<LyricsResult>(`/api/v1/lyrics?${query}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async deleteLyricsMapping(trackRef: string): Promise<{ ok: true; track_ref: string }> {
+    const query = new URLSearchParams({ track_ref: trackRef, rematch: 'false' });
+    return this.#json<{ ok: true; track_ref: string }>(`/api/v1/lyrics?${query}`, {
+      method: 'DELETE',
+    });
+  }
+
+  resetLyrics(trackRef: string, rematch: true): Promise<LyricsResult>;
+  resetLyrics(trackRef: string, rematch?: false): Promise<{ ok: true; track_ref: string }>;
+  async resetLyrics(
+    trackRef: string,
+    rematch = false,
+  ): Promise<LyricsResult | { ok: true; track_ref: string }> {
+    return rematch ? this.rematchLyrics(trackRef) : this.deleteLyricsMapping(trackRef);
+  }
+
+  async listLyricsMappings(params?: {
+    q?: string;
+    mode?: LyricsMappingMode | '';
+    limit?: number;
+    offset?: number;
+  }): Promise<LyricsMappingsResult> {
+    const query = new URLSearchParams();
+    if (params?.q) {
+      query.set('q', params.q);
+    }
+    if (params?.mode) {
+      query.set('mode', params.mode);
+    }
+    if (params?.limit !== undefined) {
+      query.set('limit', String(params.limit));
+    }
+    if (params?.offset !== undefined) {
+      query.set('offset', String(params.offset));
+    }
+    const qs = query.toString();
+    const path = qs ? `/api/v1/lyrics/mappings?${qs}` : '/api/v1/lyrics/mappings';
+    const result = await this.#json<{
+      mappings: LyricsMappingInfo[] | null;
+      total: number;
+      limit: number;
+      offset: number;
+    }>(path);
+    return {
+      mappings: asList(result.mappings),
+      total: result.total,
+      limit: result.limit,
+      offset: result.offset,
+    };
   }
 
   async #json<T>(path: string, init?: RequestInit): Promise<T> {

@@ -811,4 +811,151 @@ describe('ApiClient', () => {
     expect(fetchFn.mock.calls[2][1]?.method).toBe('POST');
     expect(fetchFn.mock.calls[3][1]?.method).toBe('DELETE');
   });
+
+  it('supports lyrics search, update, rematch, delete, reset, and mappings endpoints', async () => {
+    const candidate = {
+      track_ref: 'ncm:1001',
+      provider: 'ncm',
+      title: '夜に駆ける',
+      artist: 'YOASOBI',
+      album: 'THE BOOK',
+      duration_ms: 261_000,
+      cover_url: '/api/v1/cover?ref=ncm:1001',
+    };
+    const meta = {
+      source: 'manual' as const,
+      editable: true,
+      offset_ms: -200,
+      matched_track_ref: 'ncm:1001',
+      matched_provider: 'ncm',
+      matched_title: '夜に駆ける',
+      matched_artist: 'YOASOBI',
+      matched_duration_ms: 261_000,
+      suggested_query: '夜に駆ける YOASOBI',
+      updated_by: 'u_1',
+      updated_at: 1_700_000_000_000,
+    };
+    const updatedLyrics = {
+      type: 'lrc' as const,
+      lrc: '[00:00.00]沈むように溶けてゆくように',
+      tlrc: '[00:00.00]宛如下沉般融化开来',
+      meta,
+    };
+    const noneLyrics = {
+      type: 'none' as const,
+      lrc: '',
+      meta: { source: 'none' as const, editable: true, offset_ms: 0 },
+    };
+    const mapping = {
+      source_track_ref: 'bili:BV1xx',
+      source_title: '夜に駆ける (MV)',
+      source_artist: 'YOASOBI',
+      mode: 'manual' as const,
+      matched_track_ref: 'ncm:1001',
+      matched_provider: 'ncm',
+      matched_title: '夜に駆ける',
+      matched_artist: 'YOASOBI',
+      matched_duration_ms: 261_000,
+      has_tlrc: true,
+      offset_ms: -200,
+      updated_by: 'u_1',
+      updated_at: 1_700_000_000_000,
+    };
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({ query: '夜に駆ける', providers: ['ncm', 'qq'], candidates: [candidate] }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ query: 'empty', providers: null, candidates: null }))
+      .mockResolvedValueOnce(jsonResponse(updatedLyrics))
+      .mockResolvedValueOnce(jsonResponse(noneLyrics))
+      .mockResolvedValueOnce(jsonResponse(updatedLyrics))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, track_ref: 'bili:BV1xx' }))
+      .mockResolvedValueOnce(jsonResponse(updatedLyrics))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, track_ref: 'bili:BV1xx' }))
+      .mockResolvedValueOnce(
+        jsonResponse({ mappings: [mapping], total: 1, limit: 20, offset: 40 }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ mappings: null, total: 0, limit: 50, offset: 0 }));
+
+    const client = new ApiClient(() => 'token', { base: 'https://yuzu.test', fetchFn });
+
+    await expect(
+      client.searchLyrics({
+        q: '夜に駆ける',
+        trackRef: 'bili:BV1xx',
+        provider: 'ncm',
+        limit: 10,
+      }),
+    ).resolves.toEqual({
+      query: '夜に駆ける',
+      providers: ['ncm', 'qq'],
+      candidates: [candidate],
+    });
+    await expect(client.searchLyrics({})).resolves.toEqual({
+      query: 'empty',
+      providers: [],
+      candidates: [],
+    });
+    await expect(
+      client.updateLyrics({
+        track_ref: 'bili:BV1xx',
+        mode: 'manual',
+        matched_track_ref: 'ncm:1001',
+        offset_ms: -200,
+      }),
+    ).resolves.toEqual(updatedLyrics);
+    await expect(
+      client.updateLyrics({ track_ref: 'bili:BV1xx', mode: 'none' }),
+    ).resolves.toEqual(noneLyrics);
+    await expect(client.rematchLyrics('bili:BV1xx')).resolves.toEqual(updatedLyrics);
+    await expect(client.deleteLyricsMapping('bili:BV1xx')).resolves.toEqual({
+      ok: true,
+      track_ref: 'bili:BV1xx',
+    });
+    await expect(client.resetLyrics('bili:BV1xx', true)).resolves.toEqual(updatedLyrics);
+    await expect(client.resetLyrics('bili:BV1xx')).resolves.toEqual({
+      ok: true,
+      track_ref: 'bili:BV1xx',
+    });
+    await expect(
+      client.listLyricsMappings({ q: 'YOASOBI', mode: 'manual', limit: 20, offset: 40 }),
+    ).resolves.toEqual({
+      mappings: [mapping],
+      total: 1,
+      limit: 20,
+      offset: 40,
+    });
+    await expect(client.listLyricsMappings({ mode: '' })).resolves.toEqual({
+      mappings: [],
+      total: 0,
+      limit: 50,
+      offset: 0,
+    });
+
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([
+      'https://yuzu.test/api/v1/lyrics/search?q=%E5%A4%9C%E3%81%AB%E9%A7%86%E3%81%91%E3%82%8B&track_ref=bili%3ABV1xx&provider=ncm&limit=10',
+      'https://yuzu.test/api/v1/lyrics/search',
+      'https://yuzu.test/api/v1/lyrics',
+      'https://yuzu.test/api/v1/lyrics',
+      'https://yuzu.test/api/v1/lyrics?track_ref=bili%3ABV1xx&rematch=true',
+      'https://yuzu.test/api/v1/lyrics?track_ref=bili%3ABV1xx&rematch=false',
+      'https://yuzu.test/api/v1/lyrics?track_ref=bili%3ABV1xx&rematch=true',
+      'https://yuzu.test/api/v1/lyrics?track_ref=bili%3ABV1xx&rematch=false',
+      'https://yuzu.test/api/v1/lyrics/mappings?q=YOASOBI&mode=manual&limit=20&offset=40',
+      'https://yuzu.test/api/v1/lyrics/mappings',
+    ]);
+    expect(fetchFn.mock.calls[2][1]?.method).toBe('PUT');
+    expect(JSON.parse(String(fetchFn.mock.calls[2][1]?.body))).toEqual({
+      track_ref: 'bili:BV1xx',
+      mode: 'manual',
+      matched_track_ref: 'ncm:1001',
+      offset_ms: -200,
+    });
+    expect(fetchFn.mock.calls[3][1]?.method).toBe('PUT');
+    expect(fetchFn.mock.calls[4][1]?.method).toBe('DELETE');
+    expect(fetchFn.mock.calls[5][1]?.method).toBe('DELETE');
+    expect(fetchFn.mock.calls[6][1]?.method).toBe('DELETE');
+    expect(fetchFn.mock.calls[7][1]?.method).toBe('DELETE');
+  });
 });
